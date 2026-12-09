@@ -102,3 +102,7 @@ To decouple infrastructure logic from application repositories, AirlockVM operat
   - **Crash Diagnostics** (`diagnostics.py`): Multi-layer failure diagnosis across systemd journal logs, TCP port listeners, and proxy sockets with automated recovery guidance.
   - **Security & Workstation Invariant** (`security.py`): Automated secret leak scanning and verification of zero runtime workloads on the development workstation.
 * See [MCP Server Documentation](MCP_SERVER.md) for full architecture and tool definitions, and [Integration Testing Guide](INTEGRATION_TESTING.md) for verification.
+
+## Finite application deployment hooks
+
+Repository `post_deploy_mode: foreground` makes the generated synchronizer wait for a finite build/readiness hook and propagate failure through SSH and MCP. It leaves container lifecycle ownership to the hook instead of killing a listening process. Background mode remains the default for long-running application commands. Configuration and completion semantics are specified in [MCP tooling](MCP_SERVER.md#deployment-completion-semantics).

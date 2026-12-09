@@ -219,6 +219,9 @@ def generate_shell_script(
     exclude_items = "\n".join(f"  --exclude='{exc}'" for exc in exclusions)
     repo_lines = []
     for r in repos:
+        post_mode = str(r.get("post_deploy_mode", "background"))
+        if post_mode not in ("background", "foreground"):
+            raise ValueError("post_deploy_mode must be background or foreground")
         post_raw = str(r.get("post_deploy", "") or "")
         post_b64 = base64.b64encode(post_raw.encode("utf-8")).decode("ascii") if post_raw else ""
         inc_raw = r.get("include") or []
@@ -228,7 +231,7 @@ def generate_shell_script(
         inc_b64 = base64.b64encode("\n".join(inc_list).encode("utf-8")).decode("ascii") if inc_list else ""
         exc_b64 = base64.b64encode("\n".join(exc_list).encode("utf-8")).decode("ascii") if exc_list else ""
         repo_lines.append(
-            f'  "{r["name"]}|{r["local_path"]}|{r["remote_path"]}|{post_b64}|{r.get("internal_port", 3000)}|{r.get("external_port", 3001)}|{inc_b64}|{exc_b64}"'
+            f'  "{r["name"]}|{r["local_path"]}|{r["remote_path"]}|{post_b64}|{r.get("internal_port", 3000)}|{r.get("external_port", 3001)}|{inc_b64}|{exc_b64}|{post_mode}"'
         )
     repo_entries = "\n".join(repo_lines)
 
@@ -256,7 +259,7 @@ EXCLUDE_ARGS=(
 __EXCLUDE_ITEMS__
 )
 
-# Configured application repositories (name|local_path|remote_path|post_deploy_b64|internal_port|external_port|include_b64|exclude_b64)
+# Configured application repositories (name|local_path|remote_path|post_deploy_b64|internal_port|external_port|include_b64|exclude_b64|post_deploy_mode)
 REPOSITORIES=(
 __REPOSITORY_ENTRIES__
 )
@@ -299,13 +302,13 @@ Syncs application repositories to $VM_HOST and optionally executes post-deploy h
 
 Configured Repositories:
 $(for entry in "${REPOSITORIES[@]}"; do
-  IFS='|' read -r rname lpath rpath post_b64 int_port ext_port inc_b64 exc_b64 <<< "$entry"
+  IFS='|' read -r rname lpath rpath post_b64 int_port ext_port inc_b64 exc_b64 post_mode <<< "$entry"
   post_cmd="$(decode_post_cmd "${post_b64:-}")"
   int_port="${int_port:-3000}"
   ext_port="${ext_port:-3001}"
   echo "  - $rname: $lpath -> $VM_HOST:$rpath (http://$HYPERVISOR_HOST:$ext_port/ -> :$int_port)"
   if [[ -n "$post_cmd" ]]; then
-    echo "      post-deploy: '$post_cmd'"
+    echo "      post-deploy (${post_mode:-background}): '$post_cmd'"
   fi
 done)
 
@@ -373,7 +376,7 @@ if [[ "$DRY_RUN" == "true" || "$OFFLINE_ONLY" == "true" ]]; then
   echo " Target VM: $VM_HOST"
   echo "============================================================"
   for entry in "${REPOSITORIES[@]}"; do
-    IFS='|' read -r rname lpath rpath post_b64 int_port ext_port inc_b64 exc_b64 <<< "$entry"
+    IFS='|' read -r rname lpath rpath post_b64 int_port ext_port inc_b64 exc_b64 post_mode <<< "$entry"
     post_cmd="$(decode_post_cmd "${post_b64:-}")"
     if [[ -n "$TARGET_REPO" && "$rname" != "$TARGET_REPO" ]]; then
       continue
@@ -466,7 +469,7 @@ fi
 
 # Synchronize each repository
 for entry in "${REPOSITORIES[@]}"; do
-  IFS='|' read -r rname lpath rpath post_b64 int_port ext_port inc_b64 exc_b64 <<< "$entry"
+  IFS='|' read -r rname lpath rpath post_b64 int_port ext_port inc_b64 exc_b64 post_mode <<< "$entry"
   post_cmd="$(decode_post_cmd "${post_b64:-}")"
   int_port="${int_port:-3000}"
   ext_port="${ext_port:-3001}"
@@ -505,12 +508,25 @@ for entry in "${REPOSITORIES[@]}"; do
       echo "    [PLAN] Post-deploy on $VM_HOST (PORT=$int_port): cd $remote_dir && export HOST=0.0.0.0 PORT=$int_port && $post_cmd"
     else
       echo "[*] Executing post-deploy command on $VM_HOST (PORT=$int_port):"
-      echo "    -> cd $remote_dir && export HOST=0.0.0.0 PORT=$int_port && (nohup $post_cmd </dev/null > app.log 2>&1 &)"
-      ssh "$VM_HOST" bash -s -- "$rpath" "$int_port" "$post_b64" <<'POST_DEPLOY_EOF'
+      echo "    -> post-deploy mode: ${post_mode:-background}; log: app.log"
+      ssh "$VM_HOST" bash -s -- "$rpath" "$int_port" "$post_b64" "${post_mode:-background}" <<'POST_DEPLOY_EOF'
 set -euo pipefail
 target_dir="${1/#\\~/$HOME}"
 int_port="$2"
 post_b64="$3"
+post_mode="${4:-background}"
+cd "$target_dir"
+export HOST=0.0.0.0 PORT="$int_port"
+cmd_str="$(printf '%s' "$post_b64" | base64 -d)"
+if [[ "$post_mode" == "foreground" ]]; then
+  # Finite build/readiness hooks own their lifecycle; never kill a port owner.
+  # pipefail propagates command failure while retaining a readable deployment log.
+  bash -lc "$cmd_str" </dev/null 2>&1 | tee app.log
+  exit 0
+elif [[ "$post_mode" != "background" ]]; then
+  echo "Invalid post-deploy mode" >&2
+  exit 2
+fi
 old_pids="$(ss -tlnp "sport = :${int_port}" 2>/dev/null | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u || true)"
 if [[ -n "$old_pids" ]]; then
   kill -TERM $old_pids 2>/dev/null || true
@@ -523,7 +539,11 @@ cmd_str="$(printf '%s' "$post_b64" | base64 -d)"
 nohup bash -lc "$cmd_str" </dev/null > app.log 2>&1 &
 sleep 1
 POST_DEPLOY_EOF
-      echo "[✓] Post-deploy command completed."
+      if [[ "${post_mode:-background}" == "foreground" ]]; then
+        echo "[✓] Post-deploy command completed successfully."
+      else
+        echo "[✓] Background workload launched; readiness is not verified by this launch."
+      fi
     fi
   fi
 done

@@ -757,6 +757,7 @@ def airlock_update_vm(
     include: list[str] | None = None,
     exclude: list[str] | None = None,
     app_name: str = "",
+    post_deploy_mode: str | None = None,
 ) -> dict[str, Any]:
     """Updates an existing VM specification in inventory/{vmhost}/{vm}/vm.yaml, re-renders VM.md, and regenerates sync scripts.
 
@@ -771,10 +772,13 @@ def airlock_update_vm(
         internal_port: New internal application port (>0 to update).
         external_port: New hypervisor proxy port (>0 to update; automatically updates proxy_socket_service).
         post_deploy: New post-deploy command for the repository (pass "" to clear; omit/None to leave unchanged).
+        post_deploy_mode: foreground waits for a finite build/readiness hook; background retains daemon launching.
         include: Optional per-repo rsync include patterns (e.g. ["docs/templates/"]).
         exclude: Optional per-repo rsync exclude patterns (e.g. ["data/raw/"]).
         app_name: Optional repository name when targeting a specific app on a multi-app VM.
     """
+    if post_deploy_mode is not None and post_deploy_mode not in ("background", "foreground"):
+        return {"success": False, "error": "post_deploy_mode must be background or foreground."}
     yaml_path, doc = _find_vm_yaml(vm_name)
     if not yaml_path or not doc:
         return {"success": False, "error": f"VM '{vm_name}' not found in inventory."}
@@ -839,6 +843,13 @@ def airlock_update_vm(
         if target_repo.get("post_deploy") != post_deploy:
             changes["post_deploy"] = {"old": target_repo.get("post_deploy", ""), "new": post_deploy}
             target_repo["post_deploy"] = post_deploy
+
+    if post_deploy_mode is not None:
+        if target_repo is None:
+            return {"success": False, "error": f"VM '{vm_name}' has no repository to update post_deploy_mode."}
+        if target_repo.get("post_deploy_mode", "background") != post_deploy_mode:
+            changes["post_deploy_mode"] = {"old": target_repo.get("post_deploy_mode", "background"), "new": post_deploy_mode}
+            target_repo["post_deploy_mode"] = post_deploy_mode
 
     if include is not None:
         if target_repo is None:
@@ -1134,7 +1145,7 @@ def airlock_deploy_app(
     if offline:
         cmd.append("--offline")
 
-    res = _run_command(cmd, timeout=180)
+    res = _run_command(cmd, timeout=1800)
     res["vm_name"] = vm_name
     res["app_name"] = app_name or "all"
     if checkpoint_res:
@@ -1143,6 +1154,10 @@ def airlock_deploy_app(
     # Optional post-deploy health check
     if verify_health and not dry_run and not offline and res.get("success"):
         res["health_check"] = airlock_health_check(vm_name=vm_name, app_name=app_name)
+        if not res["health_check"].get("healthy"):
+            res["success"] = False
+            res["returncode"] = 1
+            res["error"] = "Post-deploy health verification failed."
 
     return res
 

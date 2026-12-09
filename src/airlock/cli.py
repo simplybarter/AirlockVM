@@ -334,6 +334,7 @@ def cmd_update(args: argparse.Namespace) -> int:
         internal_port=args.internal_port or 0,
         external_port=args.external_port or 0,
         post_deploy=args.post_deploy,
+        post_deploy_mode=args.post_deploy_mode,
         app_name=args.app_name or "",
     )
     if not res.get("success"):
@@ -479,6 +480,7 @@ def main(argv: list[str] | None = None) -> int:
     p_update.add_argument("--internal-port", type=int, default=0, help="New internal application port")
     p_update.add_argument("--external-port", type=int, default=0, help="New hypervisor proxy external port")
     p_update.add_argument("--post-deploy", default=None, help="New post-deploy command (pass empty string to clear)")
+    p_update.add_argument("--post-deploy-mode", choices=("background", "foreground"), default=None, help="Wait for a finite hook or launch a background workload")
     p_update.add_argument("--app-name", default="", help="Optional repository name on a multi-app VM")
 
     # purge

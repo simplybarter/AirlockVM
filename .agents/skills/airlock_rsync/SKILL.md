@@ -97,6 +97,8 @@ repositories:
 * When `post_deploy` is configured, `deploy_app_to_airlock.sh` automatically executes the command inside the repository's remote path on the VM after rsync finishes.
 * Use `--dry-run` to preview the planned post-deploy command without running it.
 * Use `--no-restart` or `--sync-only` to sync code without triggering the post-deploy command.
+* Repository `post_deploy_mode: foreground` runs a finite build/readiness hook synchronously, streams output into `app.log`, propagates a nonzero exit status, and does not kill a process by its listening port. Use `airlock_update_vm(post_deploy_mode="foreground", post_deploy="bash deploy/deploy.sh")` to persist the mode and regenerate scripts. The default `background` mode retains daemon launching and reports only that launch, not readiness.
+* Foreground hooks must terminate and own their readiness checks. The application-deploy MCP call permits up to 30 minutes for synchronization and hook completion; a hook failure prevents a success response.
 
 You can also run any VM's deployment script directly:
 ```bash
