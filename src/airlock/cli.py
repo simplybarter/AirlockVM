@@ -108,6 +108,27 @@ def cmd_sync(args: argparse.Namespace) -> int:
     return proc.returncode
 
 
+MCP_CONNECT_APP_CMD = "mcp-connect-app"
+
+
+def cmd_mcp_connect_app(connector_args: list[str]) -> int:
+    """Registers the airlock MCP server in a project's IDE/agent configs via the bundled connector.
+
+    All arguments are forwarded unchanged to connect_airlock.sh and it runs in the caller's working
+    directory, so the default target is the current project.
+    """
+    script = Path(CONNECT_SCRIPT)
+    if not script.is_file():
+        print(f"Error: bundled MCP connector not found at {script}. Reinstall with ./install_airlock_mcp.sh.", file=sys.stderr)
+        return 1
+    try:
+        proc = subprocess.run(["bash", str(script), *connector_args])
+    except FileNotFoundError:
+        print("Error: 'bash' is required to run the MCP connector.", file=sys.stderr)
+        return 1
+    return proc.returncode
+
+
 def cmd_connect(args: argparse.Namespace) -> int:
     if not args.vm:
         print("Error: Target VM domain name is required (e.g. 'airlock connect <vm_name>').", file=sys.stderr)
@@ -371,6 +392,11 @@ def cmd_purge(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    # Forward everything after mcp-connect-app verbatim (including -h/--help) to the connector script.
+    if raw_argv and raw_argv[0] == MCP_CONNECT_APP_CMD:
+        return cmd_mcp_connect_app(raw_argv[1:])
+
     parser = argparse.ArgumentParser(
         prog="airlock",
         description="AirlockVM: Dedicated Execution Virtual Machine Control Plane & Isolation Platform",
@@ -482,6 +508,13 @@ def main(argv: list[str] | None = None) -> int:
     p_update.add_argument("--post-deploy", default=None, help="New post-deploy command (pass empty string to clear)")
     p_update.add_argument("--post-deploy-mode", choices=("background", "foreground"), default=None, help="Wait for a finite hook or launch a background workload")
     p_update.add_argument("--app-name", default="", help="Optional repository name on a multi-app VM")
+
+    # mcp-connect-app (arguments are forwarded to connect_airlock.sh; intercepted before parsing)
+    subparsers.add_parser(
+        MCP_CONNECT_APP_CMD,
+        help="Register the airlock MCP server in a project's IDE/agent configs (forwards args to connect_airlock.sh; try 'airlock mcp-connect-app --help')",
+        add_help=False,
+    )
 
     # purge
     p_purge = subparsers.add_parser("purge", help="Permanently remove a VM domain, disks, snapshots, DHCP lease, proxies, and SSH config")

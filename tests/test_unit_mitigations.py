@@ -1173,6 +1173,42 @@ class TestMitigationsUnit(unittest.TestCase):
             self.assertIn("airlock", gdoc["mcpServers"])
             self.assertEqual(gdoc["mcpServers"]["existing-tool"], {"command": "/usr/bin/existing"})
 
+    def test_cli_mcp_connect_app_forwards_args_and_uses_caller_cwd(self):
+        import json
+        import subprocess
+        import sys
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            ws = root / "my-project"
+            ws.mkdir()
+            home = root / "home"
+            home.mkdir()
+            env = {**os.environ, "HOME": str(home), "NO_COLOR": "1", "PYTHONPATH": str(AIRLOCK_ROOT / "src")}
+            cli = [sys.executable, "-m", "airlock.cli"]
+
+            # 1. --help is forwarded to the connector (not swallowed by argparse)
+            p_help = subprocess.run([*cli, "mcp-connect-app", "--help"], cwd=str(ws), env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(p_help.returncode, 0, p_help.stderr)
+            self.assertIn("connect_airlock.sh", p_help.stdout)
+            self.assertIn("--detect", p_help.stdout)
+
+            # 2. No --target: defaults to the caller's working directory, args forwarded verbatim
+            p_add = subprocess.run([*cli, "mcp-connect-app", "--cursor", "--portable", "-y"], cwd=str(ws), env=env,
+                                   capture_output=True, text=True, timeout=30)
+            self.assertEqual(p_add.returncode, 0, p_add.stderr)
+            doc = json.loads((ws / ".cursor" / "mcp.json").read_text(encoding="utf-8"))
+            self.assertEqual(doc["mcpServers"]["airlock"], {"command": "airlock-mcp"})
+
+            # 3. Connector exit codes propagate
+            p_bad = subprocess.run([*cli, "mcp-connect-app", "--no-such-flag"], cwd=str(ws), env=env,
+                                   capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(p_bad.returncode, 0)
+
+            # 4. Listed in top-level help
+            p_top = subprocess.run([*cli, "--help"], cwd=str(ws), env=env, capture_output=True, text=True, timeout=30)
+            self.assertIn("mcp-connect-app", p_top.stdout)
+
     def test_connector_portable_writes_bare_command(self):
         import json
         import subprocess

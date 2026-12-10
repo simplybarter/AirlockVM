@@ -188,6 +188,16 @@ AirlockVM provides a helper script (`connect_airlock.sh`) to automatically regis
 ./connect_airlock.sh --list
 ```
 
+* **Without the repository**: the installed `airlock` CLI bundles the connector. `airlock mcp-connect-app [ARGS...]` forwards all arguments unchanged to it and runs in your current directory, so the default target is the project you are in:
+
+```bash
+cd /path/to/my-app
+airlock mcp-connect-app                 # detected platforms, current directory
+airlock mcp-connect-app --detect        # show detected platforms
+airlock mcp-connect-app --target ../other-app --vscode --portable
+airlock mcp-connect-app --help          # full connector help
+```
+
 ---
 
 ## 5. Security Model & Isolation Boundaries

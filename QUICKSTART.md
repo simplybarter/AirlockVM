@@ -58,6 +58,10 @@ You do not need to edit complex JSON files manually. AirlockVM includes a multi-
 
 # OR connect globally across all projects for your user:
 ./connect_airlock.sh --global
+
+# Once installed, the same connector is available anywhere (no repository needed),
+# defaulting to the current directory:
+airlock mcp-connect-app
 ```
 
 *Supported Environments:*
