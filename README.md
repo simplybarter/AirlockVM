@@ -41,7 +41,7 @@ https://github.com/user-attachments/assets/dd542e31-7571-4368-bd51-cb45f7f90ee6
 * **Automated Project-to-VM Naming**: Derives the project name from the repository root folder, auto-generating domain names (`<project>-vm`), service units, and user accounts.
 * **Automated Virtual Machine Deployment (`airlock_deploy`)**: Launches the execution VM using `vm.yaml` as the Single Source of Truth (SSOT)—discovered from persistent user inventory (`~/.airlock/inventory/`) or configured via `$AIRLOCK_INVENTORY_DIR`—with strict pre-requisite verification gates, automated cloud-init image seeding, static DHCP reservations, and systemd socket forwarding.
 * **Intelligent Code Synchronization (`airlock_rsync`)**: Evaluates project manifests (Python, Node.js, Rust, Go) and generates an optimized `deploy_app_to_airlock.sh` script to deploy ONLY application code to the VM while ignoring local caches and agent files.
-* **Multi-IDE Client Connector (`connect_airlock.sh`)**: One-command client onboarding across VS Code, Cursor, Claude Code, Antigravity, Windsurf, and JetBrains with zero manual JSON edits.
+* **Multi-IDE Client Connector (`connect_airlock.sh`)**: One-command client onboarding across VS Code, Cursor, Claude Code, Antigravity, Gemini CLI, Windsurf, and JetBrains Junie with zero manual JSON edits.
 * **Antigravity AI Agent Skills**: Includes ready-to-use `.agents/skills/airlock_inventory`, `.agents/skills/airlock_configure`, `.agents/skills/airlock_deploy`, and `.agents/skills/airlock_rsync` skills for autonomous agent-driven hypervisor discovery, VM customization, provisioning, and workspace sync.
 
 ---

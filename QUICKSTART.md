@@ -49,7 +49,8 @@ AirlockVM MCP Server is online (Python 3.14.x | ...)
 You do not need to edit complex JSON files manually. AirlockVM includes a multi-IDE client connector that wires up your AI agent in one command:
 
 ```bash
-# Connect the current client project workspace:
+# Connect the current client project workspace (only IDEs/agents detected on this machine;
+# use --all for every supported platform or --cursor/--vscode/... to pick explicitly):
 ./connect_airlock.sh
 
 # OR connect a specific client project:
@@ -61,11 +62,14 @@ You do not need to edit complex JSON files manually. AirlockVM includes a multi-
 
 *Supported Environments:*
 * **Google Antigravity** (`.agents/plugins/airlock/mcp_config.json` + `plugin.json`, or `~/.gemini/config/mcp_config.json` globally)
-* **Cursor IDE** (`.cursor/mcp.json`)
-* **VS Code** (`.vscode/mcp.json`)
-* **Claude Desktop & Claude Code CLI** (`.mcp.json`)
-* **Codeium Windsurf** (`.codeium/windsurf/mcp_config.json`)
-* **JetBrains IDEs** (`.idea/mcp.json`)
+* **Gemini CLI** (`.gemini/settings.json`, or `~/.gemini/settings.json` globally)
+* **Cursor IDE** (`.cursor/mcp.json`, or `~/.cursor/mcp.json` globally)
+* **VS Code** (`.vscode/mcp.json`, or user `mcp.json` globally)
+* **Claude Desktop & Claude Code CLI** (`.mcp.json`, or `~/.claude.json` globally)
+* **Codeium Windsurf** (global only: `~/.codeium/windsurf/mcp_config.json`)
+* **JetBrains Junie** (`.junie/mcp/mcp.json`, or `~/.junie/mcp/mcp.json` globally)
+
+See [docs/MCP_SERVER.md](docs/MCP_SERVER.md#42-automated-client-onboarding-connect_airlocksh) for the full platform and scope matrix.
 
 ---
 

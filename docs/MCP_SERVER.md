@@ -151,7 +151,22 @@ Or using direct Python execution:
 
 AirlockVM provides a helper script (`connect_airlock.sh`) to automatically register or remove the AirlockVM MCP Server across all major IDEs and AI agent harnesses without manual JSON editing:
 
-* **Supported Platforms**: VS Code (`.vscode/mcp.json`), Antigravity (`.agents/plugins/airlock/{plugin.json,mcp_config.json}` for workspace or `~/.gemini/config/mcp_config.json` globally), Cursor (`.cursor/mcp.json`), Claude (`.mcp.json` / `claude_desktop_config.json`), Windsurf (`.codeium/windsurf/mcp_config.json`), JetBrains (`.idea/mcp.json`), and universal root `.mcp.json`.
+* **Supported Platforms & Scopes**: each platform is written only where it actually reads MCP configuration (`--target <dir>` = project scope, `--global` = user scope under `$HOME`):
+
+| Flag | Global (`--global`) | Project (`--target`) | Root key |
+| :--- | :--- | :--- | :--- |
+| `--antigravity` | `~/.gemini/config/mcp_config.json` | `.agents/plugins/airlock/{plugin.json,mcp_config.json}` | `mcpServers` |
+| `--gemini` | `~/.gemini/settings.json` | `.gemini/settings.json` | `mcpServers` |
+| `--vscode` | `~/.config/Code/User/mcp.json` | `.vscode/mcp.json` | `servers` (entry includes `"type": "stdio"`) |
+| `--cursor` | `~/.cursor/mcp.json` | `.cursor/mcp.json` | `mcpServers` |
+| `--claude` | `~/.claude.json` (user scope), Claude Desktop config | `.mcp.json` | `mcpServers` |
+| `--windsurf` | `~/.codeium/windsurf/mcp_config.json` | *(none; Windsurf has no project-level config)* | `mcpServers` |
+| `--jetbrains` | `~/.junie/mcp/mcp.json` (Junie) | `.junie/mcp/mcp.json` | `mcpServers` |
+| `--universal` | *(none)* | `.mcp.json` | `mcpServers` |
+
+* **Platform selection**: with no platform flags (or `--detected`), only platforms found on the machine are configured (CLI on `PATH` or a standard install location; leftover config directories alone do not count, and the generic `.mcp.json` is never auto-selected). `--all` configures every supported platform regardless of detection. An explicit flag such as `--cursor` is always honored, but prints a warning if the platform is not detected. `--remove` and `--list` default to every platform. Run `./connect_airlock.sh --detect` to print each platform's detection status and evidence (read-only).
+* **Portable configs**: by default the entry holds this machine's absolute `airlock-mcp` path (works for GUI IDEs that do not inherit your shell `PATH`). Add `--portable` to write the bare command `airlock-mcp` instead, which is safe to commit to a shared project but requires `airlock-mcp` on `PATH` wherever the project is opened.
+* **Safety**: updates are additive. Existing servers are preserved, a `<file>.airlock.bak` backup is written before modifying an existing file, and files that cannot be parsed as JSON (e.g. JSONC with comments) are skipped with an error instead of being overwritten. Explicitly requested platforms with no config location in the selected scope are reported and skipped.
 
 ```bash
 # Connect the current client project workspace (with interactive confirmation):
