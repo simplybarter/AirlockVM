@@ -209,6 +209,20 @@ def _expand_include_patterns(patterns: list[str]) -> list[str]:
     return expanded
 
 
+_FINITE_POST_DEPLOY_PATTERNS = (
+    re.compile(r"\bdocker(?:[\s-]+compose)\b.*\bup\b.*(?:^|\s)(?:-d|--detach)(?:\s|$)"),
+    re.compile(r"\bsystemctl\s+(?:restart|reload|reload-or-restart|start)\b"),
+)
+
+
+def _infer_post_deploy_mode(post_cmd: str) -> str:
+    """Infers 'foreground' for finite detached orchestrator hooks when post_deploy_mode is omitted."""
+    cmd = (post_cmd or "").strip()
+    if cmd and any(pat.search(cmd) for pat in _FINITE_POST_DEPLOY_PATTERNS):
+        return "foreground"
+    return "background"
+
+
 def generate_shell_script(
     vm_host: str,
     repos: list[dict],
@@ -219,10 +233,14 @@ def generate_shell_script(
     exclude_items = "\n".join(f"  --exclude='{exc}'" for exc in exclusions)
     repo_lines = []
     for r in repos:
-        post_mode = str(r.get("post_deploy_mode", "background"))
+        post_raw = str(r.get("post_deploy", "") or "")
+        raw_mode = r.get("post_deploy_mode")
+        if raw_mode is None or str(raw_mode).strip() == "":
+            post_mode = _infer_post_deploy_mode(post_raw)
+        else:
+            post_mode = str(raw_mode).strip()
         if post_mode not in ("background", "foreground"):
             raise ValueError("post_deploy_mode must be background or foreground")
-        post_raw = str(r.get("post_deploy", "") or "")
         post_b64 = base64.b64encode(post_raw.encode("utf-8")).decode("ascii") if post_raw else ""
         inc_raw = r.get("include") or []
         exc_raw = r.get("exclude") or []
@@ -247,6 +265,8 @@ set -euo pipefail
 VM_HOST="__VM_HOST__"
 HYPERVISOR_HOST="__HYPERVISOR_HOST__"
 LOCAL_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+USER_HOME="${HOME:-$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f6 || true)}"
+SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3)
 
 DRY_RUN=false
 DELETE_FLAG=false
@@ -273,6 +293,26 @@ decode_b64_str() {
 
 decode_post_cmd() {
   decode_b64_str "${1:-}"
+}
+
+resolve_local_path() {
+  local raw="${1:-}"
+  if [[ "$raw" == "~" || "$raw" == "~/"* ]]; then
+    raw="${USER_HOME}${raw#\\~}"
+  fi
+  if [[ "$raw" == /* ]]; then
+    printf '%s' "$raw"
+    return 0
+  fi
+  if [[ -d "$raw" ]]; then
+    printf '%s' "$raw"
+  elif [[ -d "${LOCAL_ROOT}/${raw}" ]]; then
+    printf '%s' "${LOCAL_ROOT}/${raw}"
+  elif [[ -n "${AIRLOCK_ROOT_DIR:-}" && -d "${AIRLOCK_ROOT_DIR}/${raw}" ]]; then
+    printf '%s' "${AIRLOCK_ROOT_DIR}/${raw}"
+  else
+    printf '%s' "$raw"
+  fi
 }
 
 build_repo_filter_args() {
@@ -382,12 +422,13 @@ if [[ "$DRY_RUN" == "true" || "$OFFLINE_ONLY" == "true" ]]; then
       continue
     fi
     echo "[*] Repository '$rname': $lpath"
-    if [[ ! -d "$lpath" ]]; then
-      echo "    [-] WARNING: Local directory does not exist: $lpath"
+    resolved_lpath="$(resolve_local_path "$lpath")"
+    if [[ ! -d "$resolved_lpath" ]]; then
+      echo "    [-] WARNING: Local directory does not exist: $resolved_lpath"
       continue
     fi
     build_repo_filter_args "${inc_b64:-}" "${exc_b64:-}"
-    rsync -r --list-only "${REPO_FILTER_ARGS[@]}" "$lpath/" | awk -v name="$rname" 'NR>1 {
+    rsync -r --list-only "${REPO_FILTER_ARGS[@]}" "$resolved_lpath/" | awk -v name="$rname" 'NR>1 {
       path = $5;
       for (i=6; i<=NF; i++) path = path " " $i;
       printf "  %-11s %10s  %s\\n", $1, $2, path;
@@ -482,22 +523,24 @@ for entry in "${REPOSITORIES[@]}"; do
   echo " Hypervisor Route: http://$HYPERVISOR_HOST:$ext_port/ -> :$int_port"
   echo "------------------------------------------------------------"
 
-  if [[ ! -d "$lpath" ]]; then
-    echo "[-] Skipping '$rname': local directory not found ($lpath)"
+  resolved_lpath="$(resolve_local_path "$lpath")"
+  if [[ ! -d "$resolved_lpath" ]]; then
+    echo "[-] Skipping '$rname': local directory not found ($resolved_lpath)"
     continue
   fi
 
   # Ensure remote destination directory exists before syncing
   remote_dir="${rpath/#~/\\$HOME}"
   if [[ "$DRY_RUN" != "true" ]]; then
-    ssh -q "$VM_HOST" "mkdir -p $remote_dir"
+    ssh -q "${SSH_OPTS[@]}" "$VM_HOST" "mkdir -p $remote_dir"
   fi
 
   # Synchronize with optimized exclusions and per-repo include/exclude overrides
   build_repo_filter_args "${inc_b64:-}" "${exc_b64:-}"
   rsync "${RSYNC_OPTS[@]}" \\
+    -e "ssh ${SSH_OPTS[*]}" \\
     "${REPO_FILTER_ARGS[@]}" \\
-    "$lpath/" "$VM_HOST:$rpath"
+    "$resolved_lpath/" "$VM_HOST:$rpath"
 
   # Post-deploy lifecycle execution (if configured)
   if [[ -n "$post_cmd" ]]; then
@@ -509,7 +552,7 @@ for entry in "${REPOSITORIES[@]}"; do
     else
       echo "[*] Executing post-deploy command on $VM_HOST (PORT=$int_port):"
       echo "    -> post-deploy mode: ${post_mode:-background}; log: app.log"
-      ssh "$VM_HOST" bash -s -- "$rpath" "$int_port" "$post_b64" "${post_mode:-background}" <<'POST_DEPLOY_EOF'
+      ssh "${SSH_OPTS[@]}" "$VM_HOST" bash -s -- "$rpath" "$int_port" "$post_b64" "${post_mode:-background}" <<'POST_DEPLOY_EOF'
 set -euo pipefail
 target_dir="${1/#\\~/$HOME}"
 int_port="$2"
@@ -591,6 +634,7 @@ def generate_dispatcher_script(default_vm: str = "") -> str:
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+USER_HOME="${HOME:-$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f6 || true)}"
 
 # Resolve inventory search paths:
 # 1. AIRLOCK_INVENTORY_DIR environment variable (highest priority)
@@ -599,11 +643,11 @@ INVENTORY_DIRS=()
 if [[ -n "${AIRLOCK_INVENTORY_DIR:-}" ]]; then
   INVENTORY_DIRS+=("${AIRLOCK_INVENTORY_DIR}")
 fi
-if [[ -d "${HOME}/.airlock/inventory" ]]; then
-  INVENTORY_DIRS+=("${HOME}/.airlock/inventory")
+if [[ -n "${USER_HOME}" && -d "${USER_HOME}/.airlock/inventory" ]]; then
+  INVENTORY_DIRS+=("${USER_HOME}/.airlock/inventory")
 fi
-if [[ ${#INVENTORY_DIRS[@]} -eq 0 ]]; then
-  INVENTORY_DIRS+=("${HOME}/.airlock/inventory")
+if [[ ${#INVENTORY_DIRS[@]} -eq 0 && -n "${USER_HOME}" ]]; then
+  INVENTORY_DIRS+=("${USER_HOME}/.airlock/inventory")
 fi
 
 list_vms() {
@@ -622,8 +666,8 @@ list_vms() {
             found=1
             if [[ "$s" == "${SCRIPT_DIR}/"* ]]; then
               script_disp="${s#"${SCRIPT_DIR}/"}"
-            elif [[ "$s" == "${HOME}/"* ]]; then
-              script_disp="~/${s#"${HOME}/"}"
+            elif [[ -n "${USER_HOME}" && "$s" == "${USER_HOME}/"* ]]; then
+              script_disp="~/${s#"${USER_HOME}/"}"
             else
               script_disp="$s"
             fi
@@ -661,8 +705,11 @@ except ImportError:
 cwd = os.path.realpath(os.getcwd())
 inv_dirs = [Path(p) for p in os.environ.get("AIRLOCK_INV_LIST", "").splitlines() if p.strip()]
 
-# Collect (prefix_len, vm_name) matches where cwd == local_path or is inside local_path
+# Collect (prefix_len, vm_name) matches where cwd == local_path or is inside local_path,
+# and parent_matches where cwd is a parent directory of one or more registered local_path entries.
 matches = {}  # vm_name -> best_prefix_len
+parent_matches = set()
+cwd_prefix = cwd.rstrip(os.sep) + os.sep
 
 for inv in inv_dirs:
     if not inv.is_dir():
@@ -689,6 +736,9 @@ for inv in inv_dirs:
             except Exception:
                 pass
         else:
+            m_name = re.search(r"^\s{2}name:\s*[\"']?([^\"'\n]+)[\"']?", text, re.MULTILINE)
+            if m_name:
+                vm_name = m_name.group(1).strip()
             for m in re.finditer(r"^\s*local_path:\s*[\"']?([^\"'\n]+)[\"']?", text, re.MULTILINE):
                 local_paths.append(m.group(1).strip())
 
@@ -700,8 +750,13 @@ for inv in inv_dirs:
                 prev = matches.get(vm_name, -1)
                 if len(resolved) > prev:
                     matches[vm_name] = len(resolved)
+            elif resolved.startswith(cwd_prefix):
+                parent_matches.add(vm_name)
 
 if not matches:
+    if parent_matches:
+        print("PARENT_MATCH:" + ",".join(sorted(parent_matches)))
+        sys.exit(4)
     sys.exit(2)
 
 max_len = max(matches.values())
@@ -738,17 +793,48 @@ show_usage() {
 }
 
 TARGET_VM=""
+DEPLOY_ALL=false
 PASSTHROUGH_ARGS=()
 
-if [ $# -eq 0 ]; then
-  PASSTHROUGH_ARGS=()
-elif [ "$1" = "--help" ] || [ "$1" = "-h" ]; then
-  show_usage
-elif [ "$1" = "--list" ] || [ "$1" = "-l" ]; then
-  list_vms
-  exit 0
-elif [ "$1" = "--all" ]; then
-  shift
+# Parse arguments in any order so flags may appear before or after VM_NAME
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --help|-h)
+      show_usage
+      ;;
+    --list|-l)
+      list_vms
+      exit 0
+      ;;
+    --all)
+      DEPLOY_ALL=true
+      shift
+      ;;
+    -r|--repo|--only)
+      if [[ $# -lt 2 ]]; then
+        echo "[-] Error: '$1' requires a repository name argument." >&2
+        exit 1
+      fi
+      PASSTHROUGH_ARGS+=("$1" "$2")
+      shift 2
+      ;;
+    -*)
+      PASSTHROUGH_ARGS+=("$1")
+      shift
+      ;;
+    *)
+      if [[ -z "${TARGET_VM}" ]]; then
+        TARGET_VM="$1"
+      else
+        echo "[-] Error: Unexpected extra positional argument '$1' (VM already set to '${TARGET_VM}')." >&2
+        exit 1
+      fi
+      shift
+      ;;
+  esac
+done
+
+if [[ "$DEPLOY_ALL" == "true" ]]; then
   echo "[*] Deploying application to all inventory VMs..."
   declare -A seen_all_vms=()
   for inv in "${INVENTORY_DIRS[@]}"; do
@@ -762,7 +848,7 @@ elif [ "$1" = "--all" ]; then
             echo "============================================================"
             echo " Target VM: ${vm}"
             echo "============================================================"
-            "$s" "$@"
+            "$s" "${PASSTHROUGH_ARGS[@]+"${PASSTHROUGH_ARGS[@]}"}"
           fi
         fi
       done
@@ -771,13 +857,6 @@ elif [ "$1" = "--all" ]; then
   echo ""
   echo "[✓] All inventory VMs synchronized."
   exit 0
-elif [[ "$1" == -* ]]; then
-  # First arg is a flag (e.g. --offline, --dry-run): resolve VM dynamically from $PWD
-  PASSTHROUGH_ARGS=("$@")
-else
-  TARGET_VM="$1"
-  shift
-  PASSTHROUGH_ARGS=("$@")
 fi
 
 # If no VM_NAME was explicitly supplied, resolve dynamically from $PWD via vm.yaml repositories[].local_path
@@ -794,6 +873,13 @@ if [ -z "${TARGET_VM}" ]; then
     ambig_list="${resolved_out#AMBIGUOUS:}"
     echo "[-] Error: Multiple VMs match current directory '$(pwd)': ${ambig_list}" >&2
     echo "    Specify the target VM explicitly: $0 <VM_NAME> ${PASSTHROUGH_ARGS[*]:-}" >&2
+    echo "" >&2
+    list_vms >&2
+    exit 1
+  elif [ $resolved_rc -eq 4 ]; then
+    parent_list="${resolved_out#PARENT_MATCH:}"
+    echo "[-] Error: Current directory '$(pwd)' is a parent workspace containing registered VM(s): ${parent_list}" >&2
+    echo "    Specify which VM to deploy explicitly: $0 <VM_NAME> ${PASSTHROUGH_ARGS[*]:-}" >&2
     echo "" >&2
     list_vms >&2
     exit 1
@@ -828,7 +914,7 @@ if [ -z "${TARGET_SCRIPT}" ]; then
 fi
 
 echo "[*] Dispatching application deployment to: ${TARGET_SCRIPT}"
-exec "${TARGET_SCRIPT}" "${PASSTHROUGH_ARGS[@]}"
+exec "${TARGET_SCRIPT}" "${PASSTHROUGH_ARGS[@]+"${PASSTHROUGH_ARGS[@]}"}"
 """
 
 
