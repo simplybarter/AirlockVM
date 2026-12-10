@@ -26,6 +26,7 @@ from unittest.mock import patch
 import urllib.request
 import yaml
 
+import airlock.inventory as inventory_mod
 import airlock.mcp.server as srv
 from airlock.detector import detect_application
 from airlock.diagnostics import diagnose_workload_failure
@@ -69,6 +70,29 @@ REMOTE_HOST = "remotehost" if "remotehost" in EXISTING_HOSTS else (
     next((h for h in EXISTING_HOSTS if h != "localhost"), "remotehost")
 )
 LIVE_TESTS_ENABLED = os.environ.get("AIRLOCK_LIVE_TESTS", "").lower() in ("1", "true", "yes")
+
+# Inventory discovery is two-tier (AIRLOCK_INVENTORY_DIR, then ~/.airlock/inventory/). Isolate the suite from the
+# developer's real inventory so results do not depend on locally registered hosts/VMs.
+# Set AIRLOCK_TEST_USE_USER_INVENTORY=1 to deliberately include ~/.airlock/inventory/.
+_USER_INVENTORY_PATCH = None
+_REAL_USER_INVENTORY_DIR = inventory_mod.USER_INVENTORY_DIR
+
+
+def setUpModule():
+    global _USER_INVENTORY_PATCH
+    if os.environ.get("AIRLOCK_TEST_USE_USER_INVENTORY", "").lower() in ("1", "true", "yes"):
+        return
+    isolated = Path(tempfile.mkdtemp(prefix="airlock_isolated_user_inventory_")) / "inventory"
+    _USER_INVENTORY_PATCH = patch.object(inventory_mod, "USER_INVENTORY_DIR", isolated)
+    _USER_INVENTORY_PATCH.start()
+    atexit.register(shutil.rmtree, str(isolated.parent), True)
+
+
+def tearDownModule():
+    global _USER_INVENTORY_PATCH
+    if _USER_INVENTORY_PATCH is not None:
+        _USER_INVENTORY_PATCH.stop()
+        _USER_INVENTORY_PATCH = None
 
 
 class TestPermutationA_ObservabilityAndInspection(unittest.TestCase):
@@ -454,7 +478,7 @@ class TestPermutationH_ClientConnectorCLI(unittest.TestCase):
 
     def test_connector_abort_on_confirmation_reject(self):
         proc = subprocess.run(
-            ["./connect_airlock.sh", "--target", str(DUMMY_APP_DIR)],
+            ["./connect_airlock.sh", "--target", str(DUMMY_APP_DIR), "--antigravity"],
             input="n\n",
             cwd=str(AIRLOCK_ROOT),
             stdout=subprocess.PIPE,
@@ -565,7 +589,9 @@ class TestPermutationJ_HierarchicalInventoryResolution(unittest.TestCase):
     def test_user_persistent_default(self):
         old = os.environ.pop("AIRLOCK_INVENTORY_DIR", None)
         try:
-            search_dirs = get_inventory_search_dirs()
+            self.assertEqual(_REAL_USER_INVENTORY_DIR, Path.home() / ".airlock" / "inventory")
+            with patch.object(inventory_mod, "USER_INVENTORY_DIR", _REAL_USER_INVENTORY_DIR):
+                search_dirs = get_inventory_search_dirs()
             self.assertIn(Path.home() / ".airlock" / "inventory", search_dirs)
             self.assertNotIn(AIRLOCK_ROOT / "inventory", search_dirs)
         finally:

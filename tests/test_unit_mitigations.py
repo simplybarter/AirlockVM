@@ -1173,6 +1173,184 @@ class TestMitigationsUnit(unittest.TestCase):
             self.assertIn("airlock", gdoc["mcpServers"])
             self.assertEqual(gdoc["mcpServers"]["existing-tool"], {"command": "/usr/bin/existing"})
 
+    def test_connector_portable_writes_bare_command(self):
+        import json
+        import subprocess
+
+        connector = str(AIRLOCK_ROOT / "connect_airlock.sh")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            ws = root / "ws"
+            ws.mkdir()
+            home = root / "home"
+            home.mkdir()
+            env = {**os.environ, "HOME": str(home), "NO_COLOR": "1"}
+            p = subprocess.run([connector, "--target", str(ws), "--cursor", "--vscode", "--portable", "-y"],
+                               cwd=str(AIRLOCK_ROOT), env=env, capture_output=True, text=True, timeout=15)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            cursor = json.loads((ws / ".cursor" / "mcp.json").read_text(encoding="utf-8"))
+            self.assertEqual(cursor["mcpServers"]["airlock"], {"command": "airlock-mcp"})
+            vscode = json.loads((ws / ".vscode" / "mcp.json").read_text(encoding="utf-8"))
+            self.assertEqual(vscode["servers"]["airlock"], {"type": "stdio", "command": "airlock-mcp"})
+            for f in (ws / ".cursor" / "mcp.json", ws / ".vscode" / "mcp.json"):
+                self.assertNotIn(str(home), f.read_text(encoding="utf-8"))
+                self.assertNotIn("/home/", f.read_text(encoding="utf-8"))
+
+    def test_connector_detect_reports_platforms_with_evidence(self):
+        import subprocess
+
+        connector = str(AIRLOCK_ROOT / "connect_airlock.sh")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            home = root / "home"
+            home.mkdir()
+            bindir = root / "bin"
+            bindir.mkdir()
+            shim = bindir / "gemini"
+            shim.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            shim.chmod(0o755)
+            env = {**os.environ, "HOME": str(home), "NO_COLOR": "1", "PATH": f"{bindir}:/usr/bin:/bin"}
+            p = subprocess.run([connector, "--detect"], cwd=str(AIRLOCK_ROOT), env=env, capture_output=True, text=True, timeout=15)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("AirlockVM Platform Detection", p.stdout)
+            gemini_line = next(line for line in p.stdout.splitlines() if "Gemini CLI" in line)
+            self.assertIn("[DETECTED]", gemini_line)
+            self.assertIn(str(shim), gemini_line)
+            self.assertIn("Universal", p.stdout)
+            # --detect is read-only
+            self.assertEqual(list(home.iterdir()), [])
+
+    def test_connector_detects_installed_platforms_and_warns_on_explicit_undetected(self):
+        import json
+        import shutil
+        import subprocess
+
+        connector = str(AIRLOCK_ROOT / "connect_airlock.sh")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            ws = root / "ws"
+            ws.mkdir()
+            home = root / "home"
+            home.mkdir()
+            bindir = root / "bin"
+            bindir.mkdir()
+            shim = bindir / "gemini"
+            shim.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            shim.chmod(0o755)
+            restricted_path = f"{bindir}:/usr/bin:/bin"
+            env = {**os.environ, "HOME": str(home), "NO_COLOR": "1", "PATH": restricted_path}
+
+            # Default (no platform flags): only detected platforms are written; never the generic .mcp.json.
+            p = subprocess.run([connector, "--target", str(ws), "-y"], cwd=str(AIRLOCK_ROOT), env=env,
+                               capture_output=True, text=True, timeout=15)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertTrue((ws / ".gemini" / "settings.json").exists())
+            self.assertFalse((ws / ".mcp.json").exists())
+            if not shutil.which("cursor", path=restricted_path) and not shutil.which("cursor-agent", path=restricted_path):
+                self.assertFalse((ws / ".cursor").exists())
+
+            # Explicit request for an undetected platform: warning on stderr, still configured.
+            ws2 = root / "ws2"
+            ws2.mkdir()
+            env2 = {**env, "PATH": "/usr/bin:/bin"}
+            if not shutil.which("windsurf", path="/usr/bin:/bin") and not shutil.which("cursor", path="/usr/bin:/bin"):
+                p = subprocess.run([connector, "--target", str(ws2), "--cursor", "-y"], cwd=str(AIRLOCK_ROOT), env=env2,
+                                   capture_output=True, text=True, timeout=15)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertIn("'cursor' was requested but does not appear to be installed", p.stderr)
+                doc = json.loads((ws2 / ".cursor" / "mcp.json").read_text(encoding="utf-8"))
+                self.assertIn("airlock", doc["mcpServers"])
+
+            # --all still writes every platform regardless of detection.
+            ws3 = root / "ws3"
+            ws3.mkdir()
+            p = subprocess.run([connector, "--target", str(ws3), "--all", "-y"], cwd=str(AIRLOCK_ROOT), env=env,
+                               capture_output=True, text=True, timeout=15)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertTrue((ws3 / ".mcp.json").exists())
+            self.assertTrue((ws3 / ".vscode" / "mcp.json").exists())
+
+    def test_connector_platform_scopes_and_root_keys(self):
+        import json
+        import subprocess
+
+        connector = str(AIRLOCK_ROOT / "connect_airlock.sh")
+
+        def run(args, env, cwd=str(AIRLOCK_ROOT)):
+            return subprocess.run([connector, *args, "-y"], cwd=cwd, env=env, capture_output=True, text=True, timeout=15)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            ws = root / "ws"
+            ws.mkdir()
+            home = root / "home"
+            home.mkdir()
+            env = {**os.environ, "HOME": str(home), "NO_COLOR": "1"}
+
+            # 1. Project scope: VS Code uses "servers" (+ stdio type), others use "mcpServers"; no stray keys.
+            p = run(["--target", str(ws), "--vscode", "--cursor", "--claude", "--gemini", "--jetbrains", "--universal"], env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            vs = json.loads((ws / ".vscode" / "mcp.json").read_text(encoding="utf-8"))
+            self.assertNotIn("mcpServers", vs)
+            self.assertEqual(vs["servers"]["airlock"]["type"], "stdio")
+            self.assertIn("command", vs["servers"]["airlock"])
+            for rel in (".cursor/mcp.json", ".mcp.json", ".gemini/settings.json", ".junie/mcp/mcp.json"):
+                doc = json.loads((ws / rel).read_text(encoding="utf-8"))
+                self.assertIn("airlock", doc["mcpServers"], rel)
+                self.assertNotIn("servers", doc, rel)
+            self.assertFalse((ws / ".idea").exists())
+
+            # 2. Windsurf has no project scope: explicit request is reported and nothing is written.
+            p = run(["--target", str(ws), "--windsurf"], env)
+            self.assertEqual(p.returncode, 1)
+            self.assertIn("no project-level MCP config", p.stderr)
+            self.assertFalse((ws / ".codeium").exists())
+
+            # 3. Universal has no global scope.
+            p = run(["--global", "--universal"], env)
+            self.assertEqual(p.returncode, 1)
+            self.assertFalse((home / ".mcp.json").exists())
+
+            # 4. Global scope only touches installed IDEs and never creates the spurious ~/.config/Cursor path.
+            (home / ".cursor").mkdir()
+            (home / ".codeium" / "windsurf").mkdir(parents=True)
+            (home / ".config" / "Code" / "User").mkdir(parents=True)
+            (home / ".config" / "Cursor" / "User").mkdir(parents=True)
+            (home / ".junie" / "mcp").mkdir(parents=True)
+            vs_global = home / ".config" / "Code" / "User" / "mcp.json"
+            vs_global.write_text(
+                json.dumps({"inputs": [], "servers": {"other": {"command": "x"}}, "mcpServers": {"airlock": {"command": "old"}}}),
+                encoding="utf-8",
+            )
+            p = run(["--global", "--vscode", "--cursor", "--windsurf", "--jetbrains"], env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            gvs = json.loads(vs_global.read_text(encoding="utf-8"))
+            self.assertEqual(gvs["inputs"], [])
+            self.assertIn("other", gvs["servers"])
+            self.assertIn("airlock", gvs["servers"])
+            self.assertNotIn("mcpServers", gvs)  # stale entry from older connector versions migrated away
+            self.assertTrue(Path(str(vs_global) + ".airlock.bak").exists())
+            self.assertTrue((home / ".cursor" / "mcp.json").exists())
+            self.assertFalse((home / ".config" / "Cursor" / "User" / "mcp.json").exists())
+            self.assertTrue((home / ".codeium" / "windsurf" / "mcp_config.json").exists())
+            self.assertTrue((home / ".junie" / "mcp" / "mcp.json").exists())
+
+            # 5. Unparseable existing config is never overwritten.
+            bad = ws / ".cursor" / "mcp.json"
+            bad.write_text('{ // comment\n "mcpServers": {"keep": {"command": "x"}} }', encoding="utf-8")
+            original = bad.read_text(encoding="utf-8")
+            p = run(["--target", str(ws), "--cursor"], env)
+            self.assertEqual(p.returncode, 1)
+            self.assertIn("refusing to overwrite", p.stderr)
+            self.assertEqual(bad.read_text(encoding="utf-8"), original)
+
+            # 6. Remove deletes airlock from the correct root key and keeps other servers.
+            p = run(["--global", "--vscode", "--remove"], env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            gvs = json.loads(vs_global.read_text(encoding="utf-8"))
+            self.assertNotIn("airlock", gvs["servers"])
+            self.assertIn("other", gvs["servers"])
+
     def test_generate_sync_post_deploy_heredoc_quoting_proxy_host_and_mcp_delete(self):
         import subprocess
         from airlock.mcp.server import airlock_deploy_app
