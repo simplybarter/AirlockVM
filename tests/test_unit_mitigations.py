@@ -1480,6 +1480,132 @@ class TestMitigationsUnit(unittest.TestCase):
             self.assertNotEqual(p3.returncode, 0)
             self.assertIn("Multiple VMs match current directory", p3.stderr)
 
+    def test_dispatcher_flag_order_unbound_home_parent_match_and_sync_hardening(self):
+        import subprocess
+        import yaml
+
+        sync_mod = _load_module(
+            "generate_sync_hardening_unit",
+            AIRLOCK_ROOT / ".agents" / "skills" / "airlock_rsync" / "scripts" / "generate_sync.py",
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            parent_ws = root / "workspace"
+            proj_a = parent_ws / "repo-a"
+            proj_b = parent_ws / "repo-b"
+            proj_a.mkdir(parents=True)
+            proj_b.mkdir(parents=True)
+
+            inv_dir = root / "inventory"
+            for vm_name, repo_name, repo_path in (
+                ("repo-a-vm", "repo-a", proj_a),
+                ("repo-b-vm", "repo-b", proj_b),
+            ):
+                vm_dir = inv_dir / "localhost" / vm_name
+                vm_dir.mkdir(parents=True)
+                (vm_dir / "vm.yaml").write_text(
+                    yaml.safe_dump({
+                        "vm": {
+                            "name": vm_name,
+                            "host": "localhost",
+                            "blueprint": {
+                                "repositories": [{
+                                    "name": repo_name,
+                                    "local_path": str(repo_path),
+                                    "remote_path": f"~/{repo_name}/",
+                                }]
+                            },
+                        }
+                    }),
+                    encoding="utf-8",
+                )
+                vm_script = vm_dir / "deploy_app_to_airlock.sh"
+                vm_script.write_text(
+                    f'#!/usr/bin/env bash\necho "DISPATCHED_TO={vm_name} ARGS=$*"\n',
+                    encoding="utf-8",
+                )
+                vm_script.chmod(0o755)
+
+            dispatcher = root / "deploy_app_to_airlock.sh"
+            disp_content = sync_mod.generate_dispatcher_script()
+            self.assertEqual(subprocess.run(["bash", "-n"], input=disp_content, text=True, capture_output=True).returncode, 0)
+            dispatcher.write_text(disp_content, encoding="utf-8")
+            dispatcher.chmod(0o755)
+
+            env = {**os.environ, "AIRLOCK_INVENTORY_DIR": str(inv_dir), "HOME": str(root / "empty_home")}
+
+            # 1. Flags before VM_NAME (including value-taking --repo) route to the requested VM
+            p_flags = subprocess.run(
+                [str(dispatcher), "--dry-run", "--repo", "repo-a", "repo-a-vm", "--no-restart"],
+                cwd=str(root),
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(p_flags.returncode, 0, p_flags.stderr)
+            self.assertIn("DISPATCHED_TO=repo-a-vm ARGS=--dry-run --repo repo-a --no-restart", p_flags.stdout)
+
+            # 2. Parent workspace containing registered repos reports the contained VMs clearly
+            p_parent = subprocess.run(
+                [str(dispatcher), "--offline"],
+                cwd=str(parent_ws),
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(p_parent.returncode, 0)
+            self.assertIn("parent workspace containing registered VM(s): repo-a-vm,repo-b-vm", p_parent.stderr)
+
+            # 3. Stripped environment without HOME does not fail with unbound variable
+            stripped_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "AIRLOCK_INVENTORY_DIR": str(inv_dir)}
+            p_nohome = subprocess.run(
+                [str(dispatcher), "--offline", "repo-a-vm"],
+                cwd=str(root),
+                env=stripped_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(p_nohome.returncode, 0, p_nohome.stderr)
+            self.assertIn("DISPATCHED_TO=repo-a-vm ARGS=--offline", p_nohome.stdout)
+
+            # 4. Per-VM script hardens SSH/rsync with BatchMode and auto-infers foreground for docker compose up -d
+            vm_script_content = sync_mod.generate_shell_script(
+                "demo-vm",
+                [
+                    {
+                        "name": "compose-app",
+                        "local_path": str(proj_a),
+                        "remote_path": "~/compose-app/",
+                        "post_deploy": "docker compose -f deploy/docker-compose.yml up -d --build",
+                    },
+                    {
+                        "name": "systemd-app",
+                        "local_path": str(proj_b),
+                        "remote_path": "~/systemd-app/",
+                        "post_deploy": "sudo systemctl restart demo.service",
+                    },
+                    {
+                        "name": "explicit-bg",
+                        "local_path": str(proj_a),
+                        "remote_path": "~/explicit-bg/",
+                        "post_deploy": "docker compose up -d",
+                        "post_deploy_mode": "background",
+                    },
+                ],
+                sync_mod.evaluate_project_exclusions(),
+            )
+            self.assertEqual(subprocess.run(["bash", "-n"], input=vm_script_content, text=True, capture_output=True).returncode, 0)
+            self.assertIn("SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10", vm_script_content)
+            self.assertIn('-e "ssh ${SSH_OPTS[*]}"', vm_script_content)
+            self.assertIn('ssh "${SSH_OPTS[@]}" "$VM_HOST" bash -s --', vm_script_content)
+            self.assertIn('compose-app|', vm_script_content)
+            for line in vm_script_content.splitlines():
+                if '"compose-app|' in line or '"systemd-app|' in line:
+                    self.assertTrue(line.endswith('|foreground"'), line)
+                if '"explicit-bg|' in line:
+                    self.assertTrue(line.endswith('|background"'), line)
+
     def test_include_expansion_preserves_dotfile_and_dotdir_prefixes(self):
         import subprocess
 
