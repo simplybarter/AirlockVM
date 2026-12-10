@@ -32,7 +32,7 @@ Options:
   -e, --editable       Install in editable mode (source modifications take effect immediately)
   -f, --force          Force re-installation / overwrite existing install
   -p, --python <ver>   Specify Python version (default: auto-detect Python >=3.11)
-  -c, --connect        Immediately configure IDE agent connectors via ./connect_airlock.sh --all
+  -c, --connect        Immediately configure the IDE/agent connectors detected on this machine via ./connect_airlock.sh
       --uninstall      Uninstall airlock and airlock-mcp from user environment
   -h, --help           Show this help message
 
@@ -43,7 +43,7 @@ Standard Installation Target:
 Example:
   ./install_airlock_mcp.sh                # Standard isolated install
   ./install_airlock_mcp.sh --editable     # Contributor/development mode
-  ./install_airlock_mcp.sh --connect      # Install and wire up all IDEs
+  ./install_airlock_mcp.sh --connect      # Install and wire up the IDEs detected on this machine
 EOF
 }
 
@@ -228,5 +228,5 @@ echo "============================================================"
 if [ "$RUN_CONNECT" = true ]; then
   echo ""
   echo "[*] Automatically configuring IDE agent connectors..."
-  "${AIRLOCK_ROOT}/connect_airlock.sh" --all
+  "${AIRLOCK_ROOT}/connect_airlock.sh" --detected
 fi
