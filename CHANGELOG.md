@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Antigravity agent skills suite (`.agents/skills/airlock_inventory`, `airlock_configure`, `airlock_deploy`, `airlock_rsync`).
 - GitHub Actions CI workflow (Python 3.11–3.14 unit/integration tests, template verification, portability checks, wheel smoke tests) and Dependabot configuration for `uv` and GitHub Actions.
 - GitHub community health & governance suite: `.github/SECURITY.md`, `.github/CODE_OF_CONDUCT.md`, `.github/CONTRIBUTING.md`, `.github/SUPPORT.md`, `.github/CODEOWNERS`, `.github/release.yml`, and YAML Issue Forms.
+- Distinguished `"not provisioned"` from `"shut off"` in VM inventory lifecycle (`airlock_create_vm`, `airlock_audit_drift`, `airlock_power`), added `live_probe` to `airlock_list` and `--live` to `airlock list` for real-time libvirt state checks, and synced `vm.yaml` state on successful `airlock_power` transitions.
 
 ### Fixed
 - Resolved SSH config `HostName` lookup in live health check probes.

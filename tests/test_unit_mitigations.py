@@ -1173,6 +1173,99 @@ class TestMitigationsUnit(unittest.TestCase):
             self.assertIn("airlock", gdoc["mcpServers"])
             self.assertEqual(gdoc["mcpServers"]["existing-tool"], {"command": "/usr/bin/existing"})
 
+    def test_not_provisioned_lifecycle_and_live_list_probe(self):
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        import yaml
+        import airlock.cli as cli_mod
+        import airlock.drift as drift_mod
+        import airlock.inventory as inv_mod
+        import airlock.mcp.server as srv_mod
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            inv = root / "inventory"
+            for host, vm_name, state in (
+                ("host-a", "running-vm", "running"),
+                ("host-a", "unprov-vm", "not provisioned"),
+                ("host-a", "missing-shutoff-vm", "shut off"),
+                ("host-b", "down-host-vm", "shut off"),
+            ):
+                vm_dir = inv / host / vm_name
+                vm_dir.mkdir(parents=True)
+                (vm_dir / "vm.yaml").write_text(
+                    yaml.safe_dump({
+                        "vm": {
+                            "name": vm_name,
+                            "host": host,
+                            "state": state,
+                            "resources": {"vcpu": 2, "memory_mib": 2048},
+                            "network": {"interfaces": [{"ip": "192.168.122.10"}]},
+                            "blueprint": {"app_internal_port": 3000, "proxy_external_port": 3001, "repositories": []},
+                        }
+                    }),
+                    encoding="utf-8",
+                )
+
+            virsh_out = (
+                " Id   Name         State\n"
+                "----------------------------\n"
+                " 1    running-vm   running\n"
+            )
+
+            def fake_run_host_cmd(host, command, timeout=8):
+                if host == "host-a":
+                    return (0, virsh_out, "")
+                return (255, "", "ssh unreachable")
+
+            with patch.dict(os.environ, {"AIRLOCK_INVENTORY_DIR": str(inv)}), \
+                 patch.object(inv_mod, "USER_INVENTORY_DIR", root / "empty_user_inv"):
+                # 1. airlock_list(live_probe=True) queries each unique host once and classifies live states
+                with patch.object(srv_mod, "run_host_cmd", side_effect=fake_run_host_cmd) as mock_probe:
+                    res = srv_mod.airlock_list(live_probe=True)
+                    self.assertTrue(res["success"])
+                    self.assertTrue(res["live_probe"])
+                    self.assertEqual(mock_probe.call_count, 2)  # host-a once, host-b once
+                    by_name = {v["vm_name"]: v for v in res["vms"]}
+                    self.assertEqual(by_name["running-vm"]["live_state"], "running")
+                    self.assertTrue(by_name["running-vm"]["aligned"])
+                    self.assertEqual(by_name["unprov-vm"]["live_state"], "not provisioned")
+                    self.assertTrue(by_name["unprov-vm"]["aligned"])
+                    self.assertEqual(by_name["missing-shutoff-vm"]["live_state"], "not provisioned")
+                    self.assertFalse(by_name["missing-shutoff-vm"]["aligned"])
+                    self.assertEqual(by_name["down-host-vm"]["live_state"], "unreachable")
+                    self.assertFalse(by_name["down-host-vm"]["aligned"])
+
+                # 2. CLI `airlock list --live` prints RECORDED, LIVE STATE, and ALIGNED columns
+                buf = io.StringIO()
+                with patch.object(srv_mod, "run_host_cmd", side_effect=fake_run_host_cmd), redirect_stdout(buf):
+                    rc = cli_mod.main(["list", "--live"])
+                self.assertEqual(rc, 0)
+                out = buf.getvalue()
+                self.assertIn("LIVE STATE", out)
+                self.assertIn("not provisioned", out)
+                self.assertIn("DRIFT", out)
+
+                # 3. drift.audit_vm_drift: info for 'not provisioned', warning for missing 'shut off'
+                with patch.object(drift_mod, "_ssh_cmd", return_value=(1, "", "not found")):
+                    d_unprov = drift_mod.audit_vm_drift("unprov-vm")
+                    self.assertEqual(d_unprov["drift_items"][0]["severity"], "info")
+                    d_missing = drift_mod.audit_vm_drift("missing-shutoff-vm")
+                    self.assertEqual(d_missing["drift_items"][0]["severity"], "warning")
+
+                # 4. airlock_power blocks 'not provisioned' VMs with a helpful hint and syncs vm.yaml on success
+                p_unprov = srv_mod.airlock_power("unprov-vm", "start")
+                self.assertFalse(p_unprov["success"])
+                self.assertIn("not provisioned", p_unprov["error"])
+                self.assertIn("airlock_deploy_vm", p_unprov["error"])
+
+                with patch.object(srv_mod, "_run_command", return_value={"success": True, "returncode": 0, "stdout": "", "stderr": ""}):
+                    p_stop = srv_mod.airlock_power("running-vm", "stop")
+                    self.assertTrue(p_stop["success"])
+                    updated_doc = yaml.safe_load((inv / "host-a" / "running-vm" / "vm.yaml").read_text(encoding="utf-8"))
+                    self.assertEqual(updated_doc["vm"]["state"], "shut off")
+
     def test_cli_mcp_connect_app_forwards_args_and_uses_caller_cwd(self):
         import json
         import subprocess

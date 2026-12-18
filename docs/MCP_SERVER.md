@@ -70,7 +70,7 @@ The MCP server exposes standard, declarative tools enabling agents to inspect, d
 
 | Tool Name | Parameters | Description |
 | :--- | :--- | :--- |
-| `airlock_list` | *(none)* | Discovers and lists all registered hypervisors and VMs across active inventory search paths (`~/.airlock/inventory/` or `$AIRLOCK_INVENTORY_DIR`), including their allocated IPs, mapped repositories, and external forwarding ports. |
+| `airlock_list` | `live_probe: bool = False` | Discovers and lists all registered hypervisors and VMs across active inventory search paths (`~/.airlock/inventory/` or `$AIRLOCK_INVENTORY_DIR`), including their allocated IPs, mapped repositories, and external forwarding ports. When `live_probe=True`, queries libvirt once per unique host to attach real-time `live_state` (`running`, `shut off`, `not provisioned`, or `unreachable`) and `aligned` flags. |
 | `airlock_list_hypervisors` | `live_probe: bool = False` | Enumerates all registered hypervisors from `vmhost.yaml` along with CPU cores, RAM headroom, storage pools, networks, `connection.ssh_key_path`, rootless capability, and VM counts; optionally probes live RAM and CPU load. |
 | `airlock_status` | `vm_name: str` | Queries the target VM's live status (`running`, `shut off`, etc.), current IP lease, uptime, and available disk snapshots. |
 | `airlock_detect_app` | `local_path: str` | Intelligently inspects project manifests (`package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`, `compose.yaml`) to infer framework, internal port, and `post_deploy` command. |

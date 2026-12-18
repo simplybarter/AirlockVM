@@ -38,7 +38,13 @@ from airlock.preflight import validate_deployment_preflight
 from airlock.profiler import profile_workload
 from airlock.security import audit_vm_security
 from airlock.snapshots import create_pre_deploy_checkpoint, rollback_checkpoint
-from airlock.transport import get_python_bin, resolve_asset_path, resolve_sync_dispatcher, validate_identifier
+from airlock.transport import (
+    get_python_bin,
+    resolve_asset_path,
+    resolve_sync_dispatcher,
+    run_host_cmd,
+    validate_identifier,
+)
 
 # AirlockVM canonical root directory and script resolution
 AIRLOCK_ROOT = Path(__file__).resolve().parents[3]
@@ -112,9 +118,44 @@ def airlock_ping() -> str:
     return f"AirlockVM MCP Server is online (Python {sys.version.split()[0]} | {AIRLOCK_ROOT})"
 
 
+def _probe_host_domains(host: str) -> dict[str, str] | None:
+    """Queries live libvirt domain states on a hypervisor in a single call.
+
+    Returns a mapping of {domain_name: state} (e.g. 'running', 'shut off'), or None if unreachable.
+    """
+    rc, out, _ = run_host_cmd(
+        host,
+        "virsh -c qemu:///system list --all 2>/dev/null || sudo -n virsh list --all 2>/dev/null",
+        timeout=8,
+    )
+    if rc != 0:
+        return None
+
+    domains: dict[str, str] = {}
+    in_rows = False
+    for raw_line in out.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("---"):
+            in_rows = True
+            continue
+        if not in_rows:
+            continue
+        parts = line.split(None, 2)
+        if len(parts) >= 3:
+            domains[parts[1]] = parts[2].strip().lower()
+    return domains
+
+
 @server.tool()
-def airlock_list() -> dict[str, Any]:
-    """Lists all registered hypervisors and VMs across active inventory paths along with their status, ports, and repositories."""
+def airlock_list(live_probe: bool = False) -> dict[str, Any]:
+    """Lists all registered hypervisors and VMs across active inventory paths along with their status, ports, and repositories.
+
+    Args:
+        live_probe: When True, queries libvirt on each unique host once to include real-time
+            'live_state' ('running', 'shut off', 'not provisioned', or 'unreachable') and 'aligned' flag.
+    """
     vms: list[dict[str, Any]] = []
     seen_vms: set[str] = set()
 
@@ -153,7 +194,29 @@ def airlock_list() -> dict[str, Any]:
             except Exception:
                 continue
 
-    return {"success": True, "vms": vms, "total_vms": len(vms)}
+    if live_probe:
+        host_cache: dict[str, dict[str, str] | None] = {}
+        for vm in vms:
+            host = vm["host"]
+            if host not in host_cache:
+                host_cache[host] = _probe_host_domains(host)
+            doms = host_cache[host]
+            if doms is None:
+                live_state = "unreachable"
+                aligned = False
+            elif vm["vm_name"] in doms:
+                live_state = doms[vm["vm_name"]]
+                aligned = str(vm["state"]).lower() == live_state.lower()
+            else:
+                live_state = "not provisioned"
+                aligned = str(vm["state"]).lower() == "not provisioned"
+            vm["live_state"] = live_state
+            vm["aligned"] = aligned
+
+    res: dict[str, Any] = {"success": True, "vms": vms, "total_vms": len(vms)}
+    if live_probe:
+        res["live_probe"] = True
+    return res
 
 
 @server.tool()
@@ -609,7 +672,7 @@ def airlock_create_vm(
         "vm": {
             "name": vm_name,
             "host": vmhost,
-            "state": "shut off",
+            "state": "not provisioned",
             "id": "-",
             "uuid": str(uuid.uuid4()),
             "os_type": "hvm",
@@ -1177,10 +1240,40 @@ def airlock_power(vm_name: str, action: str) -> dict[str, Any]:
             "error": f"Invalid action '{action}'. Must be one of {valid_actions}.",
         }
 
+    yaml_path, doc = _find_vm_yaml(vm_name)
+    if doc and str(doc.get("vm", {}).get("state", "")).lower() == "not provisioned":
+        return {
+            "success": False,
+            "vm_name": vm_name,
+            "action": action,
+            "error": (
+                f"VM '{vm_name}' is recorded as 'not provisioned'. "
+                f"Provision it first with airlock_deploy_vm(vm_name='{vm_name}')."
+            ),
+        }
+
     cmd = [str(PYTHON_BIN), str(DEPLOY_SCRIPT), "--vm", vm_name, f"--{action}"]
     res = _run_command(cmd, timeout=60)
     res["vm_name"] = vm_name
     res["action"] = action
+
+    # Keep vm.yaml state in sync after successful power transitions
+    if res.get("success") and yaml_path and yaml_path.exists():
+        new_state = "running" if action in ("start", "reboot") else "shut off"
+        try:
+            text = yaml_path.read_text(encoding="utf-8")
+            updated, count = re.subn(
+                r'^(\s{2}state:\s*)(["\']?)[^"\'\n]+\2(\s*)$',
+                rf'\1"{new_state}"\3',
+                text,
+                count=1,
+                flags=re.MULTILINE,
+            )
+            if count == 1:
+                yaml_path.write_text(updated, encoding="utf-8")
+        except OSError:
+            pass
+
     return res
 
 

@@ -40,7 +40,7 @@ def audit_vm_drift(vm_name: str) -> dict[str, Any]:
 
     vm_data = doc.get("vm", {})
     vmhost = vm_data.get("host", "remotehost")
-    expected_state = vm_data.get("state", "shut off")
+    expected_state = vm_data.get("state", "not provisioned")
     res = vm_data.get("resources", {})
     expected_vcpu = int(res.get("vcpu", 4))
     expected_ram = int(res.get("memory_mib", 2048))
@@ -60,7 +60,7 @@ def audit_vm_drift(vm_name: str) -> dict[str, Any]:
             "attribute": "libvirt_domain",
             "inventory_value": "defined in inventory",
             "live_value": "not yet provisioned on hypervisor",
-            "severity": "info" if expected_state == "shut off" else "warning",
+            "severity": "info" if str(expected_state).lower() == "not provisioned" else "warning",
             "message": f"VM '{vm_name}' is documented in inventory but not currently defined on hypervisor '{vmhost}'.",
         })
     else:

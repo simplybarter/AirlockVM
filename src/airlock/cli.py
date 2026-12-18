@@ -45,17 +45,35 @@ def cmd_ping(args: argparse.Namespace) -> int:
 
 
 def cmd_list(args: argparse.Namespace) -> int:
-    res = airlock_list()
+    live = bool(getattr(args, "live", False))
+    res = airlock_list(live_probe=live)
     vms = res.get("vms", [])
     if not vms:
         print("No virtual machines currently documented in inventory.")
         return 0
 
     print(f"\nAirlockVM Inventory ({len(vms)} VMs registered):")
-    print(f"{'VM NAME':<24} {'HOST':<12} {'STATE':<10} {'IP':<16} {'EXT PORT':<10} {'INT PORT':<10}")
-    print("-" * 84)
-    for v in vms:
-        print(f"{v['vm_name']:<24} {v['host']:<12} {v['state']:<10} {v['ip']:<16} {v['external_port']:<10} {v['internal_port']:<10}")
+    if live:
+        print(
+            f"{'VM NAME':<28} {'HOST':<16} {'RECORDED':<16} {'LIVE STATE':<16} "
+            f"{'ALIGNED':<8} {'IP':<16} {'PORTS':<11}"
+        )
+        print("-" * 116)
+        for v in vms:
+            aligned_str = "ok" if v.get("aligned") else "DRIFT"
+            ports = f"{v['external_port']}->{v['internal_port']}"
+            print(
+                f"{v['vm_name']:<28} {v['host']:<16} {v['state']:<16} {v.get('live_state', 'unknown'):<16} "
+                f"{aligned_str:<8} {v['ip']:<16} {ports:<11}"
+            )
+    else:
+        print(f"{'VM NAME':<28} {'HOST':<16} {'STATE':<16} {'IP':<16} {'EXT PORT':<10} {'INT PORT':<10}")
+        print("-" * 100)
+        for v in vms:
+            print(
+                f"{v['vm_name']:<28} {v['host']:<16} {v['state']:<16} {v['ip']:<16} "
+                f"{v['external_port']:<10} {v['internal_port']:<10}"
+            )
     print()
     return 0
 
@@ -407,7 +425,12 @@ def main(argv: list[str] | None = None) -> int:
     subparsers.add_parser("ping", help="Ping the AirlockVM runtime")
 
     # list
-    subparsers.add_parser("list", help="List virtual machines in inventory")
+    p_list = subparsers.add_parser("list", help="List virtual machines in inventory")
+    p_list.add_argument(
+        "--live",
+        action="store_true",
+        help="Probe hypervisors via libvirt for live VM state (running, shut off, not provisioned)",
+    )
 
     # status
     p_status = subparsers.add_parser("status", help="Query live VM status")
