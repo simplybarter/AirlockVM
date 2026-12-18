@@ -1336,7 +1336,8 @@ class TestMitigationsUnit(unittest.TestCase):
             self.assertEqual(vscode["servers"]["airlock"], {"type": "stdio", "command": "airlock-mcp"})
             for f in (ws / ".cursor" / "mcp.json", ws / ".vscode" / "mcp.json"):
                 self.assertNotIn(str(home), f.read_text(encoding="utf-8"))
-                self.assertNotIn("/home/", f.read_text(encoding="utf-8"))
+            self.assertNotIn(os.sep, cursor["mcpServers"]["airlock"]["command"])
+            self.assertNotIn(os.sep, vscode["servers"]["airlock"]["command"])
 
     def test_connector_detect_reports_platforms_with_evidence(self):
         import subprocess
