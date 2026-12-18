@@ -2,14 +2,14 @@
 name: airlock_configure
 description: >-
   Facilitates configuring, parameterizing, and customizing AirlockVM execution virtual machine runbooks
-  (inventory/{vmhost}/{vm}/VM.md) from a version-controlled template according to user preferences.
-  Use when the user wants to customize VM topology, IP addresses, hypervisor settings, resource specs,
-  ports, or credentials for their local or remote development VM.
+  (~/.airlock/inventory/{vmhost}/{vm}/VM.md, or $AIRLOCK_INVENTORY_DIR) from a version-controlled template
+  according to user preferences. Use when the user wants to customize VM topology, IP addresses, hypervisor
+  settings, resource specs, ports, or credentials for their local or remote development VM.
 ---
 
 # AirlockVM VM Configuration Skill (`airlock_configure`)
 
-This skill facilitates the customization and regeneration of AirlockVM VM runbooks and specifications (`inventory/{vmhost}/{vm}/VM.md`) using a version-controlled template ([`template/VM.md.template`](./template/VM.md.template)) and inventory schema validation.
+This skill facilitates the customization and regeneration of AirlockVM VM runbooks and specifications (`~/.airlock/inventory/{vmhost}/{vm}/VM.md`, or `$AIRLOCK_INVENTORY_DIR`) using a version-controlled template ([`template/VM.md.template`](./template/VM.md.template)) and inventory schema validation. For updating existing VM resources, ports, or `post_deploy` hooks via MCP/CLI, see `airlock_update_vm` in [`docs/MCP_SERVER.md`](../../../docs/MCP_SERVER.md).
 
 ---
 
@@ -43,7 +43,7 @@ python3 .agents/skills/airlock_configure/scripts/configure_vm.py --from-inventor
 
 * **Automated Pre-Flight Capability Checks**:
   Validates that the target host meets all essential virtualization prerequisites before attempting configuration:
-  * `[✓] Host Connectivity & Sudo`: Verifies SSH key-based access and administrative privilege.
+  * `[✓] Host Connectivity & Privileges`: Verifies SSH key-based access and either rootless `libvirt`/`kvm` group membership (`qemu:///system`) or `sudo` administrative privilege.
   * `[✓] Hardware Virtualization`: Checks `/dev/kvm` and CPU `vmx`/`svm` flags. Provides BIOS/nested virtualization guidance if missing.
   * `[✓] Hypervisor Daemon`: Verifies `virsh` installation and checks that `libvirtd` is active (`qemu:///system`).
   * `[✓] Virtual Network & Bridge`: Confirms active status of the `default` libvirt network and `virbr0` bridge device.
@@ -86,7 +86,7 @@ python3 .agents/skills/airlock_configure/scripts/configure_vm.py \
   --set RAM_MIB=8192
 ```
 
-### Mode 3: Config-Driven Workflow (JSON File)
+### Mode 4: Config-Driven Workflow (JSON File)
 To persist and version-control custom user profiles:
 
 1. **Export defaults to a custom config file**:
@@ -105,7 +105,7 @@ To persist and version-control custom user profiles:
 
 ## Parameter Reference
 
-AirlockVM partitions configuration parameters cleanly between **Guest Blueprint Specifications** (defined in `inventory/{vmhost}/{vm}/vm.yaml`) and **Infrastructure & Hypervisor State** (provided dynamically by [`airlock_inventory`](../airlock_inventory/SKILL.md)):
+AirlockVM partitions configuration parameters cleanly between **Guest Blueprint Specifications** (defined in `<inventory_root>/{vmhost}/{vm}/vm.yaml`, initialized with `state: "not provisioned"` until deployed) and **Infrastructure & Hypervisor State** (provided dynamically by [`airlock_inventory`](../airlock_inventory/SKILL.md)):
 
 ### 1. Guest Blueprint Specifications (`vm.yaml`)
 Parameters specific to the development workstation, application stack, and provisioning recipe:

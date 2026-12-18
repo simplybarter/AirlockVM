@@ -462,7 +462,7 @@ def probe_vm_details(
         "name": vm_name,
         "host": host,
         "id": "-",
-        "state": "shut off",
+        "state": "not provisioned",
         "uuid": "",
         "os_type": "hvm",
         "vcpu": 2,

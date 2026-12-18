@@ -1266,6 +1266,19 @@ class TestMitigationsUnit(unittest.TestCase):
                     updated_doc = yaml.safe_load((inv / "host-a" / "running-vm" / "vm.yaml").read_text(encoding="utf-8"))
                     self.assertEqual(updated_doc["vm"]["state"], "shut off")
 
+                # 5. deploy_vm.execute_power_action propagates non-zero exit code and syncs vm.yaml on success
+                deploy_mod = _load_module(
+                    "deploy_vm_power_unit",
+                    AIRLOCK_ROOT / ".agents" / "skills" / "airlock_deploy" / "scripts" / "deploy_vm.py",
+                )
+                vm_yaml_p = inv / "host-a" / "running-vm" / "vm.yaml"
+                params = {"VM_NAME": "running-vm", "HYPERVISOR_HOST": "host-a"}
+                with patch.object(deploy_mod, "run_cmd_status", return_value=(1, "", "domain not found")):
+                    self.assertEqual(deploy_mod.execute_power_action(params, "start", vm_yaml_path=vm_yaml_p), 1)
+                with patch.object(deploy_mod, "run_cmd_status", return_value=(0, "Domain started", "")):
+                    self.assertEqual(deploy_mod.execute_power_action(params, "start", vm_yaml_path=vm_yaml_p), 0)
+                self.assertEqual(yaml.safe_load(vm_yaml_p.read_text(encoding="utf-8"))["vm"]["state"], "running")
+
     def test_cli_mcp_connect_app_forwards_args_and_uses_caller_cwd(self):
         import json
         import subprocess

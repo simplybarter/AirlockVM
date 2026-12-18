@@ -2,15 +2,15 @@
 name: airlock_deploy
 description: >-
   Deploys, provisions, and manages dedicated execution virtual machines using
-  'inventory/{vmhost}/{vm}/vm.yaml' as the Single Source of Truth (SSOT). Enforces strict
-  pre-requisite verification gates: refuses to deploy if the configuration does not exist
-  or if verification fails. Automates SSH keypair creation, static DHCP reservation,
-  cloud-init image seeding, virt-install execution, and systemd socket proxying.
+  ~/.airlock/inventory/{vmhost}/{vm}/vm.yaml (or $AIRLOCK_INVENTORY_DIR) as the Single Source of Truth (SSOT).
+  Enforces strict pre-requisite verification gates: refuses to deploy if the configuration does not exist
+  or if verification fails. Automates SSH keypair creation, static DHCP reservation, golden-image cloning
+  or cloud-init image seeding, virt-install execution, and systemd socket proxying.
 ---
 
 # AirlockVM VM Deployment Skill (`airlock_deploy`)
 
-The `airlock_deploy` skill automates provisioning, launching, and managing dedicated AirlockVM execution virtual machines specified in `inventory/{vmhost}/{vm}/vm.yaml` (SSOT), with `inventory/{vmhost}/{vm}/VM.md` as supplementary documentation.
+The `airlock_deploy` skill automates provisioning, launching, and managing dedicated AirlockVM execution virtual machines specified in `~/.airlock/inventory/{vmhost}/{vm}/vm.yaml` (or `$AIRLOCK_INVENTORY_DIR`) as the SSOT, with `VM.md` as supplementary documentation. For the full 8-gate pre-flight engine (`airlock_preflight`) and MCP lifecycle tools, see [`docs/MCP_SERVER.md`](../../../docs/MCP_SERVER.md).
 
 It provisions the guest virtual machine on the designated hypervisor (local KVM or remote physical host via SSH) and establishes zero-friction connectivity from your workstation.
 
@@ -61,7 +61,7 @@ Once the prerequisite gates pass, `deploy_vm.py` executes the automated pipeline
 3. **Libvirt Static DHCP Reservation**:
    * Registers a static DHCP host entry (`<host mac='...' name='...' ip='...'/>`) in libvirt's `default` virtual network (`virbr0`) idempotently.
 4. **Base Image & Disk Overlay**:
-   * Locates cached cloud images on the hypervisor (or downloads Ubuntu 24.04 minimal cloud image).
+   * Prefers a pre-baked golden Ubuntu 24.04 image (`airlock-golden-ubuntu-24.04.qcow2` with Docker, Node.js 22 LTS, Python, `uv`, and `qemu-guest-agent` pre-installed via `--bake-golden` / `--seed-golden`) for fast-boot cloning, falling back to downloading the standard Ubuntu 24.04 minimal cloud image.
    * Creates a fast copy-on-write `qcow2` overlay of the specified disk size.
 5. **Cloud-Init NoCloud Seed Generation**:
    * Generates `meta-data` and `user-data` injecting primary user, secondary admin, authorized SSH keys, Docker runtime, and `qemu-guest-agent`.
@@ -140,8 +140,9 @@ python3 .agents/skills/airlock_deploy/scripts/deploy_vm.py --stop
 # Force terminate (if unresponsive):
 python3 .agents/skills/airlock_deploy/scripts/deploy_vm.py --destroy
 
-# Entirely remove the VM (destroy, undefine, remove NVRAM and delete all disks):
+# Entirely remove the VM (destroy, undefine, remove NVRAM, disks, proxies, DHCP lease, and inventory record):
 python3 .agents/skills/airlock_deploy/scripts/deploy_vm.py --purge
+python3 .agents/skills/airlock_deploy/scripts/deploy_vm.py --purge --purge-ssh-keys
 
 # Reboot:
 python3 .agents/skills/airlock_deploy/scripts/deploy_vm.py --reboot

@@ -1,10 +1,10 @@
 ---
 name: airlock_rsync
 description: >-
-  Evaluates project source code and dependencies to generate an optimized 'deploy_app_to_airlock.sh'
-  script in the project root. The generated script synchronizes ONLY the application files
-  necessary to run and test workloads inside the dedicated AirlockVM virtual machine, excluding
-  version control, documentation, agent configs, and local build artifacts.
+  Evaluates project source code and dependencies to generate per-VM deploy_app_to_airlock.sh scripts in
+  ~/.airlock/inventory/{vmhost}/{vm}/ and the multi-VM dispatcher (~/.airlock/bin/deploy_app_to_airlock.sh).
+  Synchronizes ONLY the application files necessary to run and test workloads inside the dedicated AirlockVM
+  virtual machine, excluding version control, documentation, agent configs, and local build artifacts.
 ---
 
 # AirlockVM Rsync Generator Skill (`airlock_rsync`)
@@ -29,13 +29,12 @@ The generated script ensures that **ONLY code needed to run the application on t
 ## How It Works
 
 1. **VM Target Discovery**:
-   * Inspects `inventory/{vmhost}/{vm}/VM.md` or repository defaults to identify the target VM domain name (e.g. `airlock-vm`) and destination directory (e.g. `~/AirlockVM/`).
+   * Reads `~/.airlock/inventory/{vmhost}/{vm}/vm.yaml` (or `$AIRLOCK_INVENTORY_DIR`) to identify target VM domain names, `local_path` mappings, destination directories, `post_deploy` hooks, and per-repo `include`/`exclude` overrides.
 2. **Intelligent Stack Evaluation**:
    * Analyzes project manifests (`requirements.txt`, `package.json`, `Cargo.toml`, `go.mod`, `Dockerfile`).
-   * Determines files that must **never** be copied to the VM (such as `.git/`, `.agents/`, local `node_modules/`, `venv/`, `.env*.local`, and documentation).
+   * Determines files that must **never** be copied to the VM (such as `.git/`, `.agents/`, `.cursor/`, `.codeium/`, `.mcp.json`, local `node_modules/`, `venv/`, `.env*.local`, and documentation).
 3. **Generates `deploy_app_to_airlock.sh`**:
-   * Writes a ready-to-run, executable shell script in the project root.
-   * Dispatches deployments to dedicated VM scripts in `inventory/<vmhost>/<vm>/deploy_app_to_airlock.sh`.
+   * Writes per-VM sync scripts to `~/.airlock/inventory/<vmhost>/<vm>/deploy_app_to_airlock.sh` and the multi-VM dispatcher to `~/.airlock/bin/deploy_app_to_airlock.sh` (plus repo root when run inside the AirlockVM checkout).
 
 ---
 
@@ -59,50 +58,55 @@ python3 .agents/skills/airlock_rsync/scripts/generate_sync.py \
 
 ### 2. Using `deploy_app_to_airlock.sh` (Multi-VM Dispatcher & Deployment)
 
-When `inventory/` is present, `./deploy_app_to_airlock.sh` acts as a multi-VM dispatcher that forwards commands to each VM's dedicated deployment script (`inventory/<vmhost>/<vm>/deploy_app_to_airlock.sh`).
+`~/.airlock/bin/deploy_app_to_airlock.sh` (and `./deploy_app_to_airlock.sh` in the AirlockVM repo) acts as a multi-VM dispatcher that forwards commands to each VM's dedicated deployment script (`~/.airlock/inventory/<vmhost>/<vm>/deploy_app_to_airlock.sh`). Flags may appear **before or after** `VM_NAME`.
 
 ```bash
 # List all discovered inventory VMs and their deployment scripts:
-./deploy_app_to_airlock.sh --list
+~/.airlock/bin/deploy_app_to_airlock.sh --list
 
-# Deploy to default VM (e.g. airlock-vm):
-./deploy_app_to_airlock.sh
+# Auto-resolve target VM from current working directory ($PWD matched against vm.yaml local_path):
+# (Never falls back to an arbitrary default VM; reports contained VMs if run from a parent workspace)
+~/.airlock/bin/deploy_app_to_airlock.sh
 
-# Deploy to a specific VM:
-./deploy_app_to_airlock.sh appsurfer-vm
-./deploy_app_to_airlock.sh rugbyasssistant-vm
+# Deploy to a specific VM (flags accepted in any order):
+~/.airlock/bin/deploy_app_to_airlock.sh my-app-vm
+~/.airlock/bin/deploy_app_to_airlock.sh --dry-run my-app-vm
+~/.airlock/bin/deploy_app_to_airlock.sh my-app-vm --repo backend --no-restart
 
-# Pass rsync options (e.g., --offline, --dry-run, --delete, --no-restart):
-./deploy_app_to_airlock.sh --offline
-./deploy_app_to_airlock.sh appsurfer-vm --dry-run
-./deploy_app_to_airlock.sh airlock-vm --delete
-./deploy_app_to_airlock.sh --no-restart     # Sync files only without running post-deploy commands
+# Pass rsync options (--offline, --dry-run, --delete, --no-restart / --sync-only):
+~/.airlock/bin/deploy_app_to_airlock.sh --offline
+~/.airlock/bin/deploy_app_to_airlock.sh my-app-vm --delete
 
 # Deploy application to all inventory VMs sequentially:
-./deploy_app_to_airlock.sh --all
+~/.airlock/bin/deploy_app_to_airlock.sh --all
 ```
 
 ### 3. Dynamic Post-Deploy Hooks (`post_deploy`)
 
-In `inventory/<vmhost>/<vm>/vm.yaml`, each repository entry can declare an optional `post_deploy:` command:
+In `~/.airlock/inventory/<vmhost>/<vm>/vm.yaml`, each repository entry can declare an optional `post_deploy:` command, `post_deploy_mode`, and per-repo `include`/`exclude` lists:
 
 ```yaml
 repositories:
-  - name: AppSurfer
-    local_path: /path/to/AppSurfer
-    remote_path: ~/AppSurfer/
-    post_deploy: "pip install -e . && python3 -m appsurfer.server" # or "docker compose up -d"
+  - name: my-app
+    local_path: /path/to/my-app
+    remote_path: ~/my-app/
+    post_deploy: "docker compose up -d --build"
+    post_deploy_mode: foreground   # auto-inferred for docker compose up -d and systemctl restart/reload/start
+    include:
+      - "docs/templates/"
+    exclude:
+      - "data/raw/"
 ```
 
-* When `post_deploy` is configured, `deploy_app_to_airlock.sh` automatically executes the command inside the repository's remote path on the VM after rsync finishes.
+* When `post_deploy` is configured, `deploy_app_to_airlock.sh` automatically executes the command inside the repository's remote path on the VM after rsync finishes, using non-interactive SSH (`BatchMode=yes`, `ConnectTimeout=10`, keepalives).
 * Use `--dry-run` to preview the planned post-deploy command without running it.
 * Use `--no-restart` or `--sync-only` to sync code without triggering the post-deploy command.
-* Repository `post_deploy_mode: foreground` runs a finite build/readiness hook synchronously, streams output into `app.log`, propagates a nonzero exit status, and does not kill a process by its listening port. Use `airlock_update_vm(post_deploy_mode="foreground", post_deploy="bash deploy/deploy.sh")` to persist the mode and regenerate scripts. The default `background` mode retains daemon launching and reports only that launch, not readiness.
-* Foreground hooks must terminate and own their readiness checks. The application-deploy MCP call permits up to 30 minutes for synchronization and hook completion; a hook failure prevents a success response.
+* Repository `post_deploy_mode: foreground` runs a finite build/readiness hook synchronously, streams output into `app.log`, propagates a nonzero exit status, and does not kill a process by its listening port. When `post_deploy_mode` is omitted, finite detached hooks (`docker compose ... up -d/--detach`, `systemctl restart/reload/start`) automatically infer `foreground`; generic daemon commands default to `background`. Use `airlock_update_vm(post_deploy_mode="foreground", post_deploy="bash deploy/deploy.sh")` to persist the mode and regenerate scripts.
+* Foreground hooks must terminate and own their readiness checks. The application-deploy MCP call (`airlock_deploy_app` in [`docs/MCP_SERVER.md`](../../../docs/MCP_SERVER.md)) permits up to 30 minutes for synchronization and hook completion; a hook failure prevents a success response.
 
 You can also run any VM's deployment script directly:
 ```bash
-./inventory/remotehost/appsurfer-vm/deploy_app_to_airlock.sh --offline
+~/.airlock/inventory/remotehost/my-app-vm/deploy_app_to_airlock.sh --offline
 ```
 
 ### Dry-Run Itemized Change Legend
@@ -119,7 +123,7 @@ When `--dry-run` is used, rsync itemizes each file transfer with an status prefi
 
 The generator enforces strict exclusion rules:
 * **Version Control**: `.git/`, `.github/`, `.gitignore`
-* **Agent Frameworks**: `.agents/`, `.gemini/`, `.claude/`
+* **Agent Frameworks**: `.agents/`, `.gemini/`, `.claude/`, `.cursor/`, `.codeium/`, `.mcp.json`
 * **Local Runtimes & Caches**: `venv/`, `.venv/`, `node_modules/`, `__pycache__/`, `.pytest_cache/`, `dist/`, `.next/` *(these must be built natively inside the VM)*
 * **Secrets & Local Configs**: `.env*.local`, `*.pem`, `*.key`, `my_*.json`
 * **Documentation, Inventory & Runbooks**: `docs/`, `inventory/`, `analysis/`, `*.md`, `LICENSE`

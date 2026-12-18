@@ -22,6 +22,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 try:
     import yaml
@@ -1856,8 +1857,27 @@ def execute_snapshot_flatten(
     return 0
 
 
-def execute_power_action(params: dict, action: str) -> None:
-    """Controls VM lifecycle (start, stop, reboot, destroy)."""
+def _sync_vm_yaml_state(vm_yaml_path: Path | None, new_state: str) -> None:
+    """Updates vm.state in vm.yaml in-place when present, preserving comments and formatting."""
+    if not vm_yaml_path or vm_yaml_path.suffix not in (".yaml", ".yml") or not vm_yaml_path.exists():
+        return
+    try:
+        text = vm_yaml_path.read_text(encoding="utf-8")
+        updated, count = re.subn(
+            r'^(\s{2}state:\s*)(["\']?)[^"\'\n]+\2(\s*)$',
+            rf'\1"{new_state}"\3',
+            text,
+            count=1,
+            flags=re.MULTILINE,
+        )
+        if count == 1:
+            vm_yaml_path.write_text(updated, encoding="utf-8")
+    except OSError:
+        pass
+
+
+def execute_power_action(params: dict, action: str, vm_yaml_path: Path | None = None) -> int:
+    """Controls VM lifecycle (start, stop, reboot, destroy), returning 0 on success or 1 on failure."""
     vm_name = params["VM_NAME"]
     host = params["HYPERVISOR_HOST"]
 
@@ -1870,15 +1890,18 @@ def execute_power_action(params: dict, action: str) -> None:
 
     cmd = action_map.get(action)
     if not cmd:
-        print(f"Unknown power action: {action}")
-        return
+        print(f"Unknown power action: {action}", file=sys.stderr)
+        return 1
 
     print(f"[*] Executing '{action}' on domain '{vm_name}' on {host}...")
     ret, out, err = run_cmd_status(cmd, host=host)
     if ret != 0:
-        print(f"[-] Error: {err}")
-    else:
-        print(f"[✓] Successfully executed '{action}': {out or 'OK'}")
+        print(f"[-] Error: {err}", file=sys.stderr)
+        return 1
+    print(f"[✓] Successfully executed '{action}': {out or 'OK'}")
+    new_state = "running" if action in ("start", "reboot") else "shut off"
+    _sync_vm_yaml_state(vm_yaml_path, new_state)
+    return 0
 
 
 def remove_static_dhcp(params: dict, host: str, dry_run: bool = False) -> None:
@@ -2294,20 +2317,16 @@ def main():
 
     # Handle power actions
     if args.start:
-        execute_power_action(params, "start")
-        sys.exit(0)
+        sys.exit(execute_power_action(params, "start", vm_yaml_path=config_path))
     if args.stop:
-        execute_power_action(params, "stop")
-        sys.exit(0)
+        sys.exit(execute_power_action(params, "stop", vm_yaml_path=config_path))
     if args.destroy:
-        execute_power_action(params, "destroy")
-        sys.exit(0)
+        sys.exit(execute_power_action(params, "destroy", vm_yaml_path=config_path))
     if args.purge:
         execute_purge(params, host, dry_run=args.dry_run, purge_ssh_keys=args.purge_ssh_keys)
         sys.exit(0)
     if args.reboot:
-        execute_power_action(params, "reboot")
-        sys.exit(0)
+        sys.exit(execute_power_action(params, "reboot", vm_yaml_path=config_path))
 
     # Handle snapshot / rollback / delete-snapshot actions
     if args.snapshot is not None:
